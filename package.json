@@ -1,0 +1,10 @@
+{
+  "name": "cv8",
+  "version": "1.0.0",
+  "description": "Compare HTML prototypes side by side on a local canvas, pin feedback to exact spots, and hand it to your coding agent as a Markdown work list. Zero dependencies.",
+  "license": "MIT",
+  "bin": { "cv8": "src/cli.js", "cv8-mcp": "src/mcp.js" },
+  "scripts": { "start": "node src/cli.js serve examples/board.json", "test": "node --test" },
+  "engines": { "node": ">=18" },
+  "keywords": ["prototypes", "design-review", "feedback", "ai-agents", "mcp", "local-first", "html", "zero-dependency"]
+}
