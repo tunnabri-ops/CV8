@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CV8 — prototype board</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center;
+           padding: .7rem 1rem; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 1.05rem; margin: 0 .4rem 0 0; }
+  header .meta { opacity: .75; font-size: .9rem; }
+  header .spacer { flex: 1; }
+  button, select, input, textarea { font: inherit; }
+  button { padding: .35rem .8rem; border: 1px solid var(--line); border-radius: .5rem;
+           background: transparent; cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { display: flex; gap: 1rem; padding: 1rem; overflow-x: auto; align-items: flex-start; }
+  .proto { flex: 0 0 auto; }
+  .proto h2 { font-size: .95rem; margin: 0 0 .4rem; }
+  .proto h2 span { opacity: .65; font-weight: 400; }
+  .frame { position: relative; border: 1px solid var(--line); border-radius: .6rem;
+           overflow: hidden; background: #fff; }
+  .frame iframe { display: block; border: 0; width: 100%; height: 100%; }
+  .overlay { position: absolute; inset: 0; cursor: crosshair; }
+  body.interact .overlay { pointer-events: none; }
+  .pin { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+         border-radius: 50%; border: 2px solid #fff; color: #fff; font-size: 11px;
+         display: grid; place-items: center; cursor: pointer; padding: 0; }
+  .pin.note { background: #2563eb; } .pin.fix { background: #d97706; }
+  .pin.blocker { background: #dc2626; } .pin.resolved { background: #6b7280; opacity: .65; }
+  aside { width: 320px; flex: 0 0 320px; border: 1px solid var(--line);
+          border-radius: .6rem; padding: .8rem; }
+  aside h2 { font-size: .95rem; margin: 0 0 .5rem; }
+  .pin-row { border-top: 1px solid var(--line); padding: .5rem 0; font-size: .9rem; }
+  .pin-row:first-of-type { border-top: 0; }
+  .pin-row .where { opacity: .7; font-size: .82rem; }
+  .pin-row button { padding: .1rem .5rem; font-size: .82rem; margin-left: .4rem; }
+  #composer { display: none; margin-top: .8rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+  #composer textarea { width: 100%; min-height: 64px; }
+  #composer .row { display: flex; gap: .5rem; margin-top: .5rem; }
+  #status { font-size: .88rem; opacity: .8; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">CV8</h1>
+  <span class="meta" id="meta"></span>
+  <span class="spacer"></span>
+  <button id="mode-pin" aria-pressed="true">Pin mode</button>
+  <button id="mode-interact" aria-pressed="false">Interact mode</button>
+  <button id="copy">Copy feedback for agent</button>
+</header>
+<main>
+  <div id="board" style="display:contents"></div>
+  <aside>
+    <h2>Pins</h2>
+    <div id="pins"></div>
+    <form id="composer">
+      <strong id="composer-where"></strong>
+      <textarea id="composer-text" placeholder="What should change here?" required></textarea>
+      <div class="row">
+        <select id="composer-severity">
+          <option value="note">note</option>
+          <option value="fix">fix</option>
+          <option value="blocker">blocker</option>
+        </select>
+        <button type="submit">Add pin</button>
+        <button type="button" id="composer-cancel">Cancel</button>
+      </div>
+    </form>
+    <p id="status"></p>
+  </aside>
+</main>
+<script>
+const state = { board: null, pending: null };
+const $ = (id) => document.getElementById(id);
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function setMode(interact) {
+  document.body.classList.toggle('interact', interact);
+  $('mode-pin').setAttribute('aria-pressed', String(!interact));
+  $('mode-interact').setAttribute('aria-pressed', String(interact));
+}
+$('mode-pin').onclick = () => setMode(false);
+$('mode-interact').onclick = () => setMode(true);
+
+function render() {
+  const { board } = state;
+  $('title').textContent = board.name;
+  const open = board.pins.filter((p) => p.status !== 'resolved').length;
+  $('meta').textContent =
+    `${board.prototypes.length} prototypes · ${open} open pins · click a prototype to pin feedback`;
+  const host = $('board');
+  host.textContent = '';
+  for (const proto of board.prototypes) {
+    const section = document.createElement('section');
+    section.className = 'proto';
+    const width = Math.min(proto.width || 390, 560);
+    const height = Math.round(width * ((proto.height || 844) / (proto.width || 390)));
+    section.innerHTML = `<h2></h2><div class="frame" style="width:${width}px;height:${height}px">
+      <iframe title="" src="/proto/${encodeURIComponent(proto.id)}"></iframe>
+      <div class="overlay"></div></div>`;
+    section.querySelector('h2').textContent = proto.name;
+    const sub = document.createElement('span');
+    sub.textContent = ` (${proto.id})`;
+    section.querySelector('h2').append(sub);
+    section.querySelector('iframe').title = proto.name;
+    const overlay = section.querySelector('.overlay');
+    overlay.onclick = (event) => {
+      const rect = overlay.getBoundingClientRect();
+      state.pending = {
+        prototypeId: proto.id,
+        x: (event.clientX - rect.left) / rect.width,
+        y: (event.clientY - rect.top) / rect.height,
+      };
+      $('composer-where').textContent =
+        `Pin on ${proto.name} at ${Math.round(state.pending.x * 100)}% across, ${Math.round(state.pending.y * 100)}% down`;
+      $('composer').style.display = 'block';
+      $('composer-text').focus();
+    };
+    board.pins
+      .filter((p) => p.prototypeId === proto.id)
+      .forEach((pin, index) => {
+        const dot = document.createElement('button');
+        dot.className = `pin ${pin.severity || 'note'}${pin.status === 'resolved' ? ' resolved' : ''}`;
+        dot.style.left = `${pin.x * 100}%`;
+        dot.style.top = `${pin.y * 100}%`;
+        dot.textContent = String(index + 1);
+        dot.title = `${pin.id} [${pin.severity || 'note'}] ${pin.text}`;
+        dot.onclick = (event) => {
+          event.stopPropagation();
+          $('status').textContent = `${pin.id} on ${proto.name}: ${pin.text}`;
+        };
+        overlay.append(dot);
+      });
+    host.append(section);
+  }
+  const list = $('pins');
+  list.textContent = '';
+  if (!board.pins.length) list.textContent = 'No pins yet. Click a prototype in pin mode.';
+  for (const pin of board.pins) {
+    const row = document.createElement('div');
+    row.className = 'pin-row';
+    const head = document.createElement('div');
+    head.textContent = `${pin.id} · ${pin.severity || 'note'} · ${pin.status || 'open'}`;
+    const where = document.createElement('div');
+    where.className = 'where';
+    where.textContent = `${pin.prototypeId} at ${Math.round(pin.x * 100)}% across, ${Math.round(pin.y * 100)}% down`;
+    const text = document.createElement('div');
+    text.textContent = pin.text;
+    const toggle = document.createElement('button');
+    toggle.textContent = pin.status === 'resolved' ? 'Reopen' : 'Resolve';
+    toggle.onclick = async () => {
+      await api(`/api/pins/${encodeURIComponent(pin.id)}/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: pin.status === 'resolved' ? 'open' : 'resolved' }),
+      });
+      await load();
+    };
+    head.append(toggle);
+    row.append(head, where, text);
+    list.append(row);
+  }
+}
+
+async function load() {
+  const data = await api('/api/board');
+  state.board = data.board;
+  render();
+}
+
+$('composer').onsubmit = async (event) => {
+  event.preventDefault();
+  if (!state.pending) return;
+  await api('/api/pins', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ...state.pending,
+      text: $('composer-text').value,
+      severity: $('composer-severity').value,
+    }),
+  });
+  $('composer-text').value = '';
+  $('composer').style.display = 'none';
+  state.pending = null;
+  await load();
+};
+$('composer-cancel').onclick = () => {
+  $('composer').style.display = 'none';
+  state.pending = null;
+};
+$('copy').onclick = async () => {
+  const res = await fetch('/api/export.md?open=1');
+  await navigator.clipboard.writeText(await res.text());
+  $('status').textContent = 'Open feedback copied as Markdown — paste it to your coding agent.';
+};
+
+load().catch((error) => { $('status').textContent = `Could not load board: ${error.message}`; });
+</script>
+</body>
+</html>
